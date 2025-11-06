@@ -1,61 +1,108 @@
 import pandas as pd
 from sqlalchemy.orm import Session
-from app.database import engine, create_tables, WeatherData, SessionLocal
+from app.database import engine, Base, WeatherData
 import os
+import sys
 
-
-def load_csv_to_db(csv_path: str):
-    """Load CSV data into SQLite database"""
+def init_database():
+    """Initialize database and load CSV data"""
+    print("=" * 60)
+    print("Weather Database Initialization")
+    print("=" * 60)
     
-    print("Creating tables...")
-    create_tables()
+    print("\n📋 Step 1: Creating database tables...")
+    try:
+        Base.metadata.create_all(bind=engine)
+        print("✅ Database tables created successfully")
+    except Exception as e:
+        print(f"❌ Error creating tables: {e}")
+        return
     
-    print(f"Reading CSV from {csv_path}...")
-    df = pd.read_csv(csv_path)
+    # Path to CSV file
+    csv_path = os.path.join(os.path.dirname(__file__), "data", "clean_weather_data.csv")
     
-    # Convert datetime column
-    df['datetime_utc'] = pd.to_datetime(df['datetime_utc'])
+    if not os.path.exists(csv_path):
+        print(f"\n❌ Error: CSV file not found at {csv_path}")
+        print(f"   Please ensure 'clean_weather_data.csv' is in the 'data' folder")
+        return
     
-    # Rename columns to match database schema (remove underscore prefix)
-    column_mapping = {col: col[1:] if col.startswith('_') else col 
-                     for col in df.columns}
-    df.rename(columns=column_mapping, inplace=True)
-    
-    print(f"Loading {len(df)} records into database...")
-    
-    # Insert data in chunks for better performance
-    chunk_size = 1000
-    db = SessionLocal()
+    print(f"\n📂 Step 2: Loading data from CSV...")
+    print(f"   File: {csv_path}")
     
     try:
-        for i in range(0, len(df), chunk_size):
-            chunk = df.iloc[i:i+chunk_size]
-            records = chunk.to_dict('records')
-            
-            db.bulk_insert_mappings(WeatherData, records)
-            db.commit()
-            
-            print(f"Inserted {min(i+chunk_size, len(df))}/{len(df)} records")
+        df = pd.read_csv(csv_path)
+        print(f"✅ CSV loaded successfully: {len(df)} rows")
+    except Exception as e:
+        print(f"❌ Error reading CSV: {e}")
+        return
+    
+    # Convert datetime column
+    print("\n🔄 Step 3: Processing data...")
+    try:
+        df['datetime_utc'] = pd.to_datetime(df['datetime_utc'])
         
-        print("✅ Data loaded successfully!")
+        # Remove underscore prefix from column names (if they exist)
+        df.columns = [col.lstrip('_') for col in df.columns]
         
-        # Print summary
-        total_records = db.query(WeatherData).count()
-        print(f"\nTotal records in database: {total_records}")
+        print("✅ Data processed successfully")
+        print(f"   Columns: {', '.join(df.columns[:5])}...")
+        print(f"   Date range: {df['datetime_utc'].min()} to {df['datetime_utc'].max()}")
+    except Exception as e:
+        print(f"❌ Error processing data: {e}")
+        return
+    
+    # Create session
+    session = Session(bind=engine)
+    
+    try:
+        # Check if data already exists
+        existing_count = session.query(WeatherData).count()
+        
+        if existing_count > 0:
+            print(f"\n⚠️  Database already contains {existing_count} records.")
+            response = input("   Do you want to clear and reload? (yes/no): ")
+            if response.lower() != 'yes':
+                print("\n🚫 Operation cancelled.")
+                return
+            
+            print("\n🗑️  Clearing existing data...")
+            session.query(WeatherData).delete()
+            session.commit()
+            print("✅ Existing data cleared")
+        
+        # Insert data in batches
+        print(f"\n💾 Step 4: Inserting {len(df)} records into database...")
+        batch_size = 1000
+        total_records = len(df)
+        
+        for i in range(0, total_records, batch_size):
+            batch = df.iloc[i:i+batch_size]
+            records = batch.to_dict('records')
+            
+            session.bulk_insert_mappings(WeatherData, records)
+            session.commit()
+            
+            progress = min(i+batch_size, total_records)
+            percentage = (progress / total_records) * 100
+            print(f"   Progress: {progress}/{total_records} ({percentage:.1f}%)")
+        
+        print("\n" + "=" * 60)
+        print(f"✅ SUCCESS! {total_records} records loaded into database")
+        print("=" * 60)
+        print("\n🚀 You can now run the API with:")
+        print("   uvicorn app.main:app --reload")
+        print("\n📖 API docs will be available at:")
+        print("   http://localhost:8000/docs")
+        print("=" * 60)
         
     except Exception as e:
-        db.rollback()
-        print(f"❌ Error loading data: {e}")
+        print(f"\n❌ Error loading data: {e}")
+        print(f"   Error type: {type(e).__name__}")
+        session.rollback()
+        import traceback
+        traceback.print_exc()
     finally:
-        db.close()
-
+        session.close()
 
 if __name__ == "__main__":
-    # Path to CSV file
-    csv_file = "./data/clean_weather_data.csv"
-    
-    if not os.path.exists(csv_file):
-        print(f"❌ CSV file not found: {csv_file}")
-        print("Please place clean_weather_data.csv in the data/ folder")
-    else:
-        load_csv_to_db(csv_file)
+    init_database()
